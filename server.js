@@ -109,7 +109,6 @@ function attach(ws, room, player) {
     room: room.code,
     token: player.token,
     you: player.id,
-    track: G.TRACK,
     laps: G.LAPS,
   });
   broadcastRoom(room);
@@ -218,6 +217,7 @@ function sendSnapshot(room, now) {
 // ---------- WebSocket handling ----------
 wss.on('connection', (ws) => {
   ws.ctx = null;
+  send(ws, { t: 'track', track: G.TRACK_PUBLIC, laps: G.LAPS });
 
   ws.on('message', (raw) => {
     let m;
