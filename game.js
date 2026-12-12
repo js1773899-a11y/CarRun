@@ -6,15 +6,15 @@
 const TRACK = { L: 420, R: 260, W: 70, WALL: 125 };
 const S = 4 * TRACK.L + 2 * Math.PI * TRACK.R; // length of one lap
 const START_S = TRACK.L; // start line sits at x = 0 on the bottom straight
-const LAPS = 4;
+const LAPS = 5;
 
-const MAX_SPEED = 320;
-const ACCEL = 200;
-const BRAKE = 520;
+const MAX_SPEED = 412;
+const ACCEL = 250;
+const BRAKE = 420;
 const COAST = 110;
-const REV_MAX = 110;
-const TURN = 2.6;
-const CAR_RADIUS = 15;
+const REV_MAX = 300;
+const TURN = 2.9;
+const CAR_RADIUS = 13;
 
 const NO_INPUT = Object.freeze({ s: 0, g: 0, b: 0 });
 
