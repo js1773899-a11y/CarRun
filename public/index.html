@@ -230,26 +230,35 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 
-// ---------- Track (the server sends the real values on join; these match its defaults) ----------
-let TRACK = { L: 420, R: 260, W: 70, WALL: 125 };
-let LAPS = 4;
-let S = 4 * TRACK.L + 2 * Math.PI * TRACK.R;
-let trackPaths = null; // 2D path, used only for the minimap
+// ---------- Track (sent by the server when you connect) ----------
+let TRACK = null;   // { W, WALL, S, pts: [x0, y0, x1, y1, ...] }
+let LAPS = 3;
+let S = 0, N = 0, px = [], py = [];
+let TB = { cx: 0, cz: 0, rx: 800, rz: 1000 };  // bounding box of the circuit
+let trackPath = null;                          // 2D path for the minimap
+let miniK = 0.05;
 
-function stadium(Rr) {
-  const { L } = TRACK;
-  const p = new Path2D();
-  p.moveTo(-L, Rr); p.lineTo(L, Rr);
-  p.arc(L, 0, Rr, Math.PI / 2, -Math.PI / 2, true);
-  p.lineTo(-L, -Rr);
-  p.arc(-L, 0, Rr, -Math.PI / 2, Math.PI / 2, true);
-  p.closePath();
-  return p;
-}
 function applyTrack(t, laps) {
-  TRACK = t; LAPS = laps;
-  S = 4 * TRACK.L + 2 * Math.PI * TRACK.R;
-  trackPaths = { centre: stadium(TRACK.R) };
+  TRACK = t; LAPS = laps; S = t.S;
+  N = t.pts.length / 2;
+  px = new Float64Array(N); py = new Float64Array(N);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < N; i++) {
+    px[i] = t.pts[2 * i]; py[i] = t.pts[2 * i + 1];
+    minX = Math.min(minX, px[i]); maxX = Math.max(maxX, px[i]);
+    minY = Math.min(minY, py[i]); maxY = Math.max(maxY, py[i]);
+  }
+  TB = { cx: (minX + maxX) / 2, cz: (minY + maxY) / 2, rx: (maxX - minX) / 2 + 120, rz: (maxY - minY) / 2 + 120 };
+  trackPath = new Path2D();
+  trackPath.moveTo(px[0], py[0]);
+  for (let i = 1; i < N; i++) trackPath.lineTo(px[i], py[i]);
+  trackPath.closePath();
+  // size the minimap to the circuit's shape
+  const bw = TB.rx * 2, bh = TB.rz * 2, big = 120;
+  const cssW = Math.round(bw >= bh ? big : big * bw / bh), cssH = Math.round(bw >= bh ? big * bh / bw : big);
+  mini.style.width = cssW + 'px'; mini.style.height = cssH + 'px';
+  mini.width = cssW * 2; mini.height = cssH * 2;
+  miniK = Math.min(mini.width / bw, mini.height / bh);
   buildWorld();
 }
 
@@ -308,9 +317,12 @@ document.addEventListener('visibilitychange', () => {
 
 function onMsg(m) {
   switch (m.t) {
+    case 'track':
+      applyTrack(m.track, m.laps);
+      break;
     case 'joined':
       me = m.you;
-      applyTrack(m.track, m.laps);
+      LAPS = m.laps;
       saveSess({ room: m.room, token: m.token });
       history.replaceState(null, '', location.pathname);
       break;
@@ -518,35 +530,40 @@ let renderer = null, scene = null, camera = null, world = null, builtKey = '';
 const carObjs = new Map();
 const SKY = 0x8EC8F0;
 
-// Point on the track centre line at distance s, with the outward-pointing normal
-function centre(s) {
-  const { L, R } = TRACK;
-  s = ((s % S) + S) % S;
-  if (s < 2 * L) return { x: -L + s, z: R, nx: 0, nz: 1 };
-  s -= 2 * L;
-  if (s < Math.PI * R) { const t = Math.PI / 2 - s / R; return { x: L + R * Math.cos(t), z: R * Math.sin(t), nx: Math.cos(t), nz: Math.sin(t) }; }
-  s -= Math.PI * R;
-  if (s < 2 * L) return { x: L - s, z: -R, nx: 0, nz: -1 };
-  s -= 2 * L;
-  const t = 1.5 * Math.PI - s / R;
-  return { x: -L + R * Math.cos(t), z: R * Math.sin(t), nx: Math.cos(t), nz: Math.sin(t) };
+// Unit tangent of the centre line at point i
+function tangentAt(i) {
+  const a = (i - 1 + N) % N, b = (i + 1) % N;
+  const tx = px[b] - px[a], ty = py[b] - py[a], l = Math.hypot(tx, ty) || 1;
+  return [tx / l, ty / l];
 }
 
-// Sweep a cross-section (list of [sideways offset, height]) along the whole track
+// Sweep a cross-section (list of [sideways offset, height]; positive = right of travel)
+// along the whole circuit. Sections where the offset edge would fold over itself on a tight
+// corner are skipped.
 function ribbon(profile, opts) {
-  const n = 360, pos = [], col = [], rows = [];
-  for (let i = 0; i <= n; i++) {
-    const c = centre(S * i / n);
-    rows.push(profile.map((q) => [c.x + c.nx * q[0], q[1], c.z + c.nz * q[0]]));
+  const pos = [], col = [], rows = [], tans = [];
+  for (let i = 0; i < N; i++) tans.push(tangentAt(i));
+  for (let i = 0; i <= N; i++) {
+    const k = i % N, t = tans[k], nx = -t[1], nz = t[0];
+    rows.push(profile.map((q) => [px[k] + nx * q[0], q[1], py[k] + nz * q[0]]));
   }
+  const foldLat = opts.foldLat;
   const tmp = new THREE.Color();
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < N; i++) {
     if (opts.skip && opts.skip(i)) continue;
+    if (foldLat != null) {
+      // the offset edge must still advance along the track, otherwise it has folded over itself
+      const t = tans[i % N], k0 = i % N, k1 = (i + 1) % N;
+      const n0 = [-tans[k0][1], tans[k0][0]], n1 = [-tans[k1][1], tans[k1][0]];
+      const ex = (px[k1] + n1[0] * foldLat) - (px[k0] + n0[0] * foldLat);
+      const ez = (py[k1] + n1[1] * foldLat) - (py[k0] + n0[1] * foldLat);
+      if (ex * t[0] + ez * t[1] < 3) continue;
+    }
     for (let j = 0; j < profile.length - 1; j++) {
       const a = rows[i][j], b = rows[i][j + 1], c = rows[i + 1][j + 1], d = rows[i + 1][j];
       pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
       tmp.setHex(opts.color ? opts.color(i, j) : 0xffffff);
-      for (let k = 0; k < 6; k++) col.push(tmp.r, tmp.g, tmp.b);
+      for (let q = 0; q < 6; q++) col.push(tmp.r, tmp.g, tmp.b);
     }
   }
   const g = new THREE.BufferGeometry();
@@ -573,15 +590,27 @@ function disposeTree(o) {
   });
 }
 
+function distToCentre(x, z) {
+  let best = Infinity;
+  for (let i = 0; i < N; i++) {
+    const j = (i + 1) % N, dx = px[j] - px[i], dy = py[j] - py[i], l2 = dx * dx + dy * dy;
+    let t = l2 > 0 ? ((x - px[i]) * dx + (z - py[i]) * dy) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const ex = x - (px[i] + dx * t), ez = z - (py[i] + dy * t), d2 = ex * ex + ez * ez;
+    if (d2 < best) best = d2;
+  }
+  return Math.sqrt(best);
+}
+
 function buildWorld() {
-  if (!scene) return;
-  const key = JSON.stringify(TRACK);
+  if (!scene || !TRACK) return;
+  const key = TRACK.S + ':' + N;
   if (key === builtKey) return;
   builtKey = key;
   if (world) { scene.remove(world); disposeTree(world); }
   world = new THREE.Group();
   scene.add(world);
-  const { L, R, W: TW, WALL } = TRACK;
+  const TW = TRACK.W, WALL = TRACK.WALL;
 
   // grass with mowing stripes
   const gc = document.createElement('canvas'); gc.width = gc.height = 128;
@@ -589,8 +618,8 @@ function buildWorld() {
   gg.fillStyle = '#6DB36A'; gg.fillRect(0, 0, 128, 128);
   gg.fillStyle = '#65AA62'; gg.fillRect(0, 0, 64, 128);
   const gt = new THREE.CanvasTexture(gc);
-  gt.wrapS = gt.wrapT = THREE.RepeatWrapping; gt.repeat.set(40, 40);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(8000, 8000), new THREE.MeshLambertMaterial({ map: gt }));
+  gt.wrapS = gt.wrapT = THREE.RepeatWrapping; gt.repeat.set(50, 50);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(10000, 10000), new THREE.MeshLambertMaterial({ map: gt }));
   ground.rotation.x = -Math.PI / 2; ground.position.y = -0.3;
   world.add(ground);
 
@@ -602,33 +631,37 @@ function buildWorld() {
   world.add(ribbon([[-1.2, 0.6], [1.2, 0.6]], { skip: (i) => i % 3 === 2, color: () => 0xDDDDDD }));
   const wall = (i) => ((i >> 1) % 2 ? 0xFFFFFF : 0x0F4C9E);
   const BW = WALL + 12; // barrier sits just beyond where the car's body can reach
-  world.add(ribbon([[BW, 0], [BW, 9], [BW + 4, 9], [BW + 4, 0]], { color: wall }));
-  world.add(ribbon([[-BW, 0], [-BW, 9], [-BW - 4, 9], [-BW - 4, 0]], { color: wall }));
+  world.add(ribbon([[BW, 0], [BW, 9], [BW + 4, 9], [BW + 4, 0]], { color: wall, foldLat: BW + 4 }));
+  world.add(ribbon([[-BW, 0], [-BW, 9], [-BW - 4, 9], [-BW - 4, 0]], { color: wall, foldLat: -BW - 4 }));
 
-  // start / finish line and gantry above the bottom straight at x = 0
-  const line = new THREE.Mesh(new THREE.PlaneGeometry(12, TW * 2), new THREE.MeshBasicMaterial({ map: checkerTexture(2, 12, 32, '#111111', '#ffffff') }));
-  line.rotation.x = -Math.PI / 2; line.position.set(0, 0.8, R);
-  world.add(line);
+  // start / finish line and gantry (the circuit's first point is the start line)
+  const t0 = tangentAt(0), nx0 = -t0[1], nz0 = t0[0], ang0 = Math.atan2(t0[1], t0[0]);
+  const hl = 6;
+  const q = (a, b) => [px[0] + t0[0] * a + nx0 * b, 0.8, py[0] + t0[1] * a + nz0 * b];
+  const c1 = q(-hl, -TW), c2 = q(hl, -TW), c3 = q(hl, TW), c4 = q(-hl, TW);
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute('position', new THREE.Float32BufferAttribute([...c1, ...c2, ...c3, ...c1, ...c3, ...c4], 3));
+  lg.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], 2));
+  world.add(new THREE.Mesh(lg, new THREE.MeshBasicMaterial({ map: checkerTexture(2, 12, 32, '#111111', '#ffffff'), side: THREE.DoubleSide })));
   const poleMat = new THREE.MeshLambertMaterial({ color: 0x9aa3af });
   for (const side of [-1, 1]) {
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 48, 8), poleMat);
-    pole.position.set(0, 24, R + side * (TW + 8));
+    pole.position.set(px[0] + nx0 * side * (TW + 8), 24, py[0] + nz0 * side * (TW + 8));
     world.add(pole);
   }
   const beam = new THREE.Mesh(new THREE.BoxGeometry(10, 12, 2 * (TW + 8) + 5),
     new THREE.MeshLambertMaterial({ map: checkerTexture(24, 2, 26, '#111111', '#ffffff') }));
-  beam.position.set(0, 48, R);
+  beam.position.set(px[0], 48, py[0]);
+  beam.rotation.y = -ang0;
   world.add(beam);
 
   // trees (instanced so they cost two draw calls)
   let seed = 7;
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  const bx = L + R + TW + 900, bz = R + TW + 800, pts = [];
-  for (let tries = 0; tries < 6000 && pts.length < 260; tries++) {
-    const x = (rnd() * 2 - 1) * bx, z = (rnd() * 2 - 1) * bz;
-    let off;
-    if (x > L) off = Math.hypot(x - L, z) - R; else if (x < -L) off = Math.hypot(x + L, z) - R; else off = Math.abs(z) - R;
-    if (Math.abs(off) < WALL + 60) continue;
+  const pts = [];
+  for (let tries = 0; tries < 5000 && pts.length < 300; tries++) {
+    const x = TB.cx + (rnd() * 2 - 1) * (TB.rx + 700), z = TB.cz + (rnd() * 2 - 1) * (TB.rz + 700);
+    if (distToCentre(x, z) < WALL + 60) continue;
     pts.push({ x, z, s: 0.9 + rnd() * 0.9 });
   }
   const trunkG = new THREE.CylinderGeometry(2.5, 3.5, 14, 6); trunkG.translate(0, 7, 0);
@@ -720,13 +753,13 @@ function init3d() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isTouch ? 1.75 : 2));
   scene = new THREE.Scene();
   scene.background = new THREE.Color(SKY);
-  scene.fog = new THREE.Fog(SKY, 900, 3600);
+  scene.fog = new THREE.Fog(SKY, 1000, 5200);
   scene.add(new THREE.HemisphereLight(0xffffff, 0x4A7A48, 0.85));
   const sun = new THREE.DirectionalLight(0xffffff, 0.55);
   sun.position.set(-300, 600, 200);
   scene.add(sun);
-  camera = new THREE.PerspectiveCamera(62, W / H, 3, 6000);
-  camera.position.set(0, 520, 1150);
+  camera = new THREE.PerspectiveCamera(62, W / H, 3, 7000);
+  camera.position.set(0, 900, 1800);
   return true;
 }
 const ok3d = init3d();
@@ -738,25 +771,23 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 resize();
-applyTrack(TRACK, LAPS);
 
 function drawMini() {
+  if (!trackPath) return;
   mctx.clearRect(0, 0, mini.width, mini.height);
-  const bw = 2 * (TRACK.L + TRACK.R + TRACK.W), bh = 2 * (TRACK.R + TRACK.W);
-  const k = Math.min((mini.width - 16) / bw, (mini.height - 16) / bh);
   mctx.save();
-  mctx.translate(mini.width / 2, mini.height / 2); mctx.scale(k, k);
+  mctx.translate(mini.width / 2 - TB.cx * miniK, mini.height / 2 - TB.cz * miniK);
+  mctx.scale(miniK, miniK);
   mctx.lineJoin = 'round';
-  mctx.strokeStyle = 'rgba(255,255,255,0.85)'; mctx.lineWidth = TRACK.W * 2 + 6 / k;
-  mctx.stroke(trackPaths.centre);
-  mctx.strokeStyle = '#3B4048'; mctx.lineWidth = TRACK.W * 2 - 10; mctx.stroke(trackPaths.centre);
+  mctx.strokeStyle = 'rgba(255,255,255,0.9)'; mctx.lineWidth = 11 / miniK; mctx.stroke(trackPath);
+  mctx.strokeStyle = '#3B4048'; mctx.lineWidth = 6 / miniK; mctx.stroke(trackPath);
   mctx.restore();
   if (!snap) return;
   for (const c of snap.cars) {
     const r = renderCars.get(c.i); if (!r) continue;
     const pl = room && room.players.find((p) => p.id === c.i); if (!pl) continue;
     mctx.fillStyle = pl.color; mctx.strokeStyle = '#fff'; mctx.lineWidth = 3;
-    mctx.beginPath(); mctx.arc(mini.width / 2 + r.x * k, mini.height / 2 + r.y * k, c.i === me ? 9 : 7, 0, 7);
+    mctx.beginPath(); mctx.arc(mini.width / 2 + (r.x - TB.cx) * miniK, mini.height / 2 + (r.y - TB.cz) * miniK, c.i === me ? 9 : 7, 0, 7);
     mctx.fill(); mctx.stroke();
   }
 }
@@ -787,7 +818,7 @@ function updateHud() {
   $('rotate').hidden = !(isTouch && H > W && playing());
 }
 
-// ---- camera: chase cam behind my car, or a slow orbit over the track in menus ----
+// ---- camera: chase cam behind my car, or a slow orbit over the circuit in menus ----
 const cs = { look: { x: 0, y: 0, z: 0 }, a: 0, following: false, followT: 0, orbit: 0 };
 function updateCamera(dt) {
   const mineR = snap && me != null ? renderCars.get(me) : null;
@@ -805,9 +836,10 @@ function updateCamera(dt) {
     fovT += 14 * Math.min(1, Math.max(0, mineR.v || 0) / 320);
   } else {
     cs.following = false;
-    cs.orbit += dt * 0.1;
-    tx = Math.cos(cs.orbit) * 1150; ty = 520; tz = Math.sin(cs.orbit) * 720;
-    lx = 0; ly = 0; lz = 0;
+    cs.orbit += dt * 0.08;
+    const r0 = Math.max(TB.rx, TB.rz) * 1.25;
+    tx = TB.cx + Math.cos(cs.orbit) * r0; ty = r0 * 0.6; tz = TB.cz + Math.sin(cs.orbit) * r0;
+    lx = TB.cx; ly = 0; lz = TB.cz;
   }
   const kk = 1 - Math.exp(-dt * (follow ? (cs.followT < 1.2 ? 4 : 40) : 2.5));
   camera.position.x += (tx - camera.position.x) * kk;
