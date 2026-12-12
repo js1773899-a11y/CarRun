@@ -11,7 +11,7 @@
 const D2R = Math.PI / 180;
 const HALF_W = 70;     // tarmac half-width
 const WALL = 100;      // furthest a car can get from the centre line (barrier)
-const LAPS = 3;
+const LAPS = 4;
 const START_AT = 350;  // start line is this far along the main straight
 
 function buildCentreline() {
@@ -111,12 +111,12 @@ const TRACK_PUBLIC = {
   pts: CL.pts.map((p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]).flat(),
 };
 
-const MAX_SPEED = 320;
-const ACCEL = 200;
-const BRAKE = 520;
+const MAX_SPEED = 300;
+const ACCEL = 180;
+const BRAKE = 480;
 const COAST = 110;
 const REV_MAX = 110;
-const TURN = 2.6;
+const TURN = 2.9;
 const CAR_RADIUS = 15;
 
 const NO_INPUT = Object.freeze({ s: 0, g: 0, b: 0 });
