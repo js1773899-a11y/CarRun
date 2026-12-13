@@ -1,4 +1,4 @@
-# Ovalrush 3D: Monza-style circuit
+# CarRun 3D: Monza-style circuit
 
 Online 3D racing for 2-3 players (chase-camera view, built with Three.js).
 The circuit is a simplified, scaled layout inspired by Monza: main straight, Variante del Rettifilo,
