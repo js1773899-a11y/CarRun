@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#5A9E58">
-<title>Ovalrush</title>
+<title>CarRun</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Overpass:wght@600;800&display=swap" rel="stylesheet">
@@ -166,7 +166,7 @@
 
 <section id="menu" class="screen">
   <div class="sign">
-    <h1>Ovalrush</h1>
+    <h1>CarRun</h1>
     <p class="sub">Race up to three friends on one track. Everyone opens this page on their own phone.</p>
     <label for="name">Your name</label>
     <input id="name" maxlength="14" autocomplete="off" placeholder="Player">
@@ -224,50 +224,63 @@
 <div id="toast" hidden></div>
 <div id="rotate" hidden>Turn your phone sideways for a wider view.</div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 (() => {
 'use strict';
 const $ = (id) => document.getElementById(id);
 
-// ---------- Track (sent by the server when you connect) ----------
-let TRACK = null;   // { W, WALL, S, pts: [x0, y0, x1, y1, ...] }
-let LAPS = 3;
-let S = 0, N = 0, px = [], py = [];
-let TB = { cx: 0, cz: 0, rx: 800, rz: 1000 };  // bounding box of the circuit
-let trackPath = null;                          // 2D path for the minimap
-let miniK = 0.05;
+// ---------- Track (the server sends the real values on join; these match its defaults) ----------
+let TRACK = { L: 420, R: 260, W: 70, WALL: 125 };
+let LAPS = 4;
+let S = 4 * TRACK.L + 2 * Math.PI * TRACK.R;
+let trackPaths = null;
+let trees = [];
 
-function applyTrack(t, laps) {
-  TRACK = t; LAPS = laps; S = t.S;
-  N = t.pts.length / 2;
-  px = new Float64Array(N); py = new Float64Array(N);
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (let i = 0; i < N; i++) {
-    px[i] = t.pts[2 * i]; py[i] = t.pts[2 * i + 1];
-    minX = Math.min(minX, px[i]); maxX = Math.max(maxX, px[i]);
-    minY = Math.min(minY, py[i]); maxY = Math.max(maxY, py[i]);
-  }
-  TB = { cx: (minX + maxX) / 2, cz: (minY + maxY) / 2, rx: (maxX - minX) / 2 + 120, rz: (maxY - minY) / 2 + 120 };
-  trackPath = new Path2D();
-  trackPath.moveTo(px[0], py[0]);
-  for (let i = 1; i < N; i++) trackPath.lineTo(px[i], py[i]);
-  trackPath.closePath();
-  // size the minimap to the circuit's shape
-  const bw = TB.rx * 2, bh = TB.rz * 2, big = 120;
-  const cssW = Math.round(bw >= bh ? big : big * bw / bh), cssH = Math.round(bw >= bh ? big * bh / bw : big);
-  mini.style.width = cssW + 'px'; mini.style.height = cssH + 'px';
-  mini.width = cssW * 2; mini.height = cssH * 2;
-  miniK = Math.min(mini.width / bw, mini.height / bh);
-  buildWorld();
+function stadium(Rr) {
+  const { L } = TRACK;
+  const p = new Path2D();
+  p.moveTo(-L, Rr); p.lineTo(L, Rr);
+  p.arc(L, 0, Rr, Math.PI / 2, -Math.PI / 2, true);
+  p.lineTo(-L, -Rr);
+  p.arc(-L, 0, Rr, -Math.PI / 2, Math.PI / 2, true);
+  p.closePath();
+  return p;
 }
+function trackInfo(x, y) { // same maths as the server, used here only to place scenery
+  const { L, R } = TRACK;
+  let off;
+  if (x > L) off = Math.hypot(x - L, y) - R;
+  else if (x < -L) off = Math.hypot(x + L, y) - R;
+  else off = Math.abs(y) - R;
+  return { off };
+}
+function applyTrack(t, laps) {
+  TRACK = t; LAPS = laps;
+  S = 4 * TRACK.L + 2 * Math.PI * TRACK.R;
+  trackPaths = {
+    centre: stadium(TRACK.R),
+    outer: stadium(TRACK.R + TRACK.WALL),
+    inner: stadium(TRACK.R - TRACK.WALL),
+  };
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const bx = TRACK.L + TRACK.R + TRACK.W + 320, by = TRACK.R + TRACK.W + 300;
+  trees = [];
+  for (let tries = 0; tries < 3000 && trees.length < 80; tries++) {
+    const x = (rnd() * 2 - 1) * bx, y = (rnd() * 2 - 1) * by;
+    if (Math.abs(trackInfo(x, y).off) < TRACK.WALL + 45) continue;
+    trees.push({ x, y, r: 18 + rnd() * 16 });
+  }
+}
+applyTrack(TRACK, LAPS);
 
 // ---------- State ----------
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 let me = null, room = null, snap = null;
 const renderCars = new Map();
+const cam = { x: 0, y: 0, s: 0.5 };
 
-const SESS = 'ovalrush.session';
+const SESS = 'CarRun.session';
 const loadSess = () => { try { return JSON.parse(sessionStorage.getItem(SESS)); } catch (e) { return null; } };
 const saveSess = (s) => { try { sessionStorage.setItem(SESS, JSON.stringify(s)); } catch (e) {} };
 const clearSess = () => { try { sessionStorage.removeItem(SESS); } catch (e) {} };
@@ -317,12 +330,9 @@ document.addEventListener('visibilitychange', () => {
 
 function onMsg(m) {
   switch (m.t) {
-    case 'track':
-      applyTrack(m.track, m.laps);
-      break;
     case 'joined':
       me = m.you;
-      LAPS = m.laps;
+      applyTrack(m.track, m.laps);
       saveSess({ room: m.room, token: m.token });
       history.replaceState(null, '', location.pathname);
       break;
@@ -437,14 +447,14 @@ function notify(msg) {
 
 // ---------- Menu actions ----------
 const nameBox = $('name'), codeBox = $('code');
-try { nameBox.value = localStorage.getItem('ovalrush.name') || ''; } catch (e) {}
+try { nameBox.value = localStorage.getItem('CarRun.name') || ''; } catch (e) {}
 const urlRoom = new URLSearchParams(location.search).get('room');
 if (urlRoom) codeBox.value = urlRoom.toUpperCase().slice(0, 4);
 codeBox.addEventListener('input', () => { codeBox.value = codeBox.value.toUpperCase().replace(/[^A-Z]/g, ''); });
 
 function myName() {
   const n = nameBox.value.trim();
-  try { localStorage.setItem('ovalrush.name', n); } catch (e) {}
+  try { localStorage.setItem('CarRun.name', n); } catch (e) {}
   return n;
 }
 $('create').onclick = () => { $('menuErr').hidden = true; queue({ t: 'create', name: myName() }); };
@@ -462,7 +472,7 @@ $('leave2').onclick = leave;
 $('share').onclick = async () => {
   const url = location.origin + '/?room=' + room.code;
   try {
-    if (navigator.share) { await navigator.share({ title: 'Ovalrush', text: 'Race me on Ovalrush. Room ' + room.code, url }); return; }
+    if (navigator.share) { await navigator.share({ title: 'CarRun', text: 'Race me on CarRun. Room ' + room.code, url }); return; }
   } catch (e) { return; }
   try { await navigator.clipboard.writeText(url); toast('Invite link copied'); }
   catch (e) { toast('Room code: ' + room.code); }
@@ -521,273 +531,104 @@ function requestWake() {
   try { if (navigator.wakeLock && !wake) navigator.wakeLock.request('screen').then((w) => { wake = w; w.addEventListener('release', () => { wake = null; }); }).catch(() => {}); } catch (e) {}
 }
 
-// ---------- 3D rendering (Three.js) ----------
-// Game coordinates (x, y) map to the 3D ground plane as (x, z). A car heading "a" points along (cos a, sin a).
-const canvas = $('game');
+// ---------- Rendering ----------
+const canvas = $('game'), ctx = canvas.getContext('2d');
 const mini = $('mini'), mctx = mini.getContext('2d');
-let W = window.innerWidth, H = window.innerHeight;
-let renderer = null, scene = null, camera = null, world = null, builtKey = '';
-const carObjs = new Map();
-const SKY = 0x8EC8F0;
-
-// Unit tangent of the centre line at point i
-function tangentAt(i) {
-  const a = (i - 1 + N) % N, b = (i + 1) % N;
-  const tx = px[b] - px[a], ty = py[b] - py[a], l = Math.hypot(tx, ty) || 1;
-  return [tx / l, ty / l];
-}
-
-// Sweep a cross-section (list of [sideways offset, height]; positive = right of travel)
-// along the whole circuit. Sections where the offset edge would fold over itself on a tight
-// corner are skipped.
-function ribbon(profile, opts) {
-  const pos = [], col = [], rows = [], tans = [];
-  for (let i = 0; i < N; i++) tans.push(tangentAt(i));
-  for (let i = 0; i <= N; i++) {
-    const k = i % N, t = tans[k], nx = -t[1], nz = t[0];
-    rows.push(profile.map((q) => [px[k] + nx * q[0], q[1], py[k] + nz * q[0]]));
-  }
-  const foldLat = opts.foldLat;
-  const tmp = new THREE.Color();
-  for (let i = 0; i < N; i++) {
-    if (opts.skip && opts.skip(i)) continue;
-    if (foldLat != null) {
-      // the offset edge must still advance along the track, otherwise it has folded over itself
-      const t = tans[i % N], k0 = i % N, k1 = (i + 1) % N;
-      const n0 = [-tans[k0][1], tans[k0][0]], n1 = [-tans[k1][1], tans[k1][0]];
-      const ex = (px[k1] + n1[0] * foldLat) - (px[k0] + n0[0] * foldLat);
-      const ez = (py[k1] + n1[1] * foldLat) - (py[k0] + n0[1] * foldLat);
-      if (ex * t[0] + ez * t[1] < 3) continue;
-    }
-    for (let j = 0; j < profile.length - 1; j++) {
-      const a = rows[i][j], b = rows[i][j + 1], c = rows[i + 1][j + 1], d = rows[i + 1][j];
-      pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]);
-      tmp.setHex(opts.color ? opts.color(i, j) : 0xffffff);
-      for (let q = 0; q < 6; q++) col.push(tmp.r, tmp.g, tmp.b);
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.computeVertexNormals();
-  return new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
-}
-
-function checkerTexture(cols, rows, size, c1, c2) {
-  const c = document.createElement('canvas');
-  c.width = cols * size; c.height = rows * size;
-  const g = c.getContext('2d');
-  for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
-    g.fillStyle = (i + j) % 2 ? c1 : c2; g.fillRect(i * size, j * size, size, size);
-  }
-  return new THREE.CanvasTexture(c);
-}
-
-function disposeTree(o) {
-  o.traverse((n) => {
-    if (n.geometry) n.geometry.dispose();
-    if (n.material) { if (n.material.map) n.material.map.dispose(); n.material.dispose(); }
-  });
-}
-
-function distToCentre(x, z) {
-  let best = Infinity;
-  for (let i = 0; i < N; i++) {
-    const j = (i + 1) % N, dx = px[j] - px[i], dy = py[j] - py[i], l2 = dx * dx + dy * dy;
-    let t = l2 > 0 ? ((x - px[i]) * dx + (z - py[i]) * dy) / l2 : 0;
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    const ex = x - (px[i] + dx * t), ez = z - (py[i] + dy * t), d2 = ex * ex + ez * ez;
-    if (d2 < best) best = d2;
-  }
-  return Math.sqrt(best);
-}
-
-function buildWorld() {
-  if (!scene || !TRACK) return;
-  const key = TRACK.S + ':' + N;
-  if (key === builtKey) return;
-  builtKey = key;
-  if (world) { scene.remove(world); disposeTree(world); }
-  world = new THREE.Group();
-  scene.add(world);
-  const TW = TRACK.W, WALL = TRACK.WALL;
-
-  // grass with mowing stripes
-  const gc = document.createElement('canvas'); gc.width = gc.height = 128;
-  const gg = gc.getContext('2d');
-  gg.fillStyle = '#6DB36A'; gg.fillRect(0, 0, 128, 128);
-  gg.fillStyle = '#65AA62'; gg.fillRect(0, 0, 64, 128);
-  const gt = new THREE.CanvasTexture(gc);
-  gt.wrapS = gt.wrapT = THREE.RepeatWrapping; gt.repeat.set(50, 50);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(10000, 10000), new THREE.MeshLambertMaterial({ map: gt }));
-  ground.rotation.x = -Math.PI / 2; ground.position.y = -0.3;
-  world.add(ground);
-
-  // tarmac, kerbs, centre dashes, barriers
-  world.add(ribbon([[-TW, 0.3], [TW, 0.3]], { color: (i) => (i % 2 ? 0x3B4048 : 0x383D45) }));
-  const kerb = (i) => ((i >> 1) % 2 ? 0xD9322B : 0xFFFFFF);
-  world.add(ribbon([[TW, 0.4], [TW + 9, 0.4]], { color: kerb }));
-  world.add(ribbon([[-TW - 9, 0.4], [-TW, 0.4]], { color: kerb }));
-  world.add(ribbon([[-1.2, 0.6], [1.2, 0.6]], { skip: (i) => i % 3 === 2, color: () => 0xDDDDDD }));
-  const wall = (i) => ((i >> 1) % 2 ? 0xFFFFFF : 0x0F4C9E);
-  const BW = WALL + 12; // barrier sits just beyond where the car's body can reach
-  world.add(ribbon([[BW, 0], [BW, 9], [BW + 4, 9], [BW + 4, 0]], { color: wall, foldLat: BW + 4 }));
-  world.add(ribbon([[-BW, 0], [-BW, 9], [-BW - 4, 9], [-BW - 4, 0]], { color: wall, foldLat: -BW - 4 }));
-
-  // start / finish line and gantry (the circuit's first point is the start line)
-  const t0 = tangentAt(0), nx0 = -t0[1], nz0 = t0[0], ang0 = Math.atan2(t0[1], t0[0]);
-  const hl = 6;
-  const q = (a, b) => [px[0] + t0[0] * a + nx0 * b, 0.8, py[0] + t0[1] * a + nz0 * b];
-  const c1 = q(-hl, -TW), c2 = q(hl, -TW), c3 = q(hl, TW), c4 = q(-hl, TW);
-  const lg = new THREE.BufferGeometry();
-  lg.setAttribute('position', new THREE.Float32BufferAttribute([...c1, ...c2, ...c3, ...c1, ...c3, ...c4], 3));
-  lg.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], 2));
-  world.add(new THREE.Mesh(lg, new THREE.MeshBasicMaterial({ map: checkerTexture(2, 12, 32, '#111111', '#ffffff'), side: THREE.DoubleSide })));
-  const poleMat = new THREE.MeshLambertMaterial({ color: 0x9aa3af });
-  for (const side of [-1, 1]) {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 48, 8), poleMat);
-    pole.position.set(px[0] + nx0 * side * (TW + 8), 24, py[0] + nz0 * side * (TW + 8));
-    world.add(pole);
-  }
-  const beam = new THREE.Mesh(new THREE.BoxGeometry(10, 12, 2 * (TW + 8) + 5),
-    new THREE.MeshLambertMaterial({ map: checkerTexture(24, 2, 26, '#111111', '#ffffff') }));
-  beam.position.set(px[0], 48, py[0]);
-  beam.rotation.y = -ang0;
-  world.add(beam);
-
-  // trees (instanced so they cost two draw calls)
-  let seed = 7;
-  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  const pts = [];
-  for (let tries = 0; tries < 5000 && pts.length < 300; tries++) {
-    const x = TB.cx + (rnd() * 2 - 1) * (TB.rx + 700), z = TB.cz + (rnd() * 2 - 1) * (TB.rz + 700);
-    if (distToCentre(x, z) < WALL + 60) continue;
-    pts.push({ x, z, s: 0.9 + rnd() * 0.9 });
-  }
-  const trunkG = new THREE.CylinderGeometry(2.5, 3.5, 14, 6); trunkG.translate(0, 7, 0);
-  const leafG = new THREE.ConeGeometry(13, 34, 7); leafG.translate(0, 31, 0);
-  const trunks = new THREE.InstancedMesh(trunkG, new THREE.MeshLambertMaterial({ color: 0x6B4A2F }), pts.length);
-  const leaves = new THREE.InstancedMesh(leafG, new THREE.MeshLambertMaterial({ color: 0x2F7D45 }), pts.length);
-  const m4 = new THREE.Matrix4();
-  pts.forEach((p, i) => { m4.makeScale(p.s, p.s, p.s); m4.setPosition(p.x, 0, p.z); trunks.setMatrixAt(i, m4); leaves.setMatrixAt(i, m4); });
-  trunks.frustumCulled = false; leaves.frustumCulled = false;
-  world.add(trunks); world.add(leaves);
-}
-
-// ---- cars ----
-function makeLabel(text) {
-  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
-  const g = c.getContext('2d');
-  g.font = '800 34px Overpass, system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.lineWidth = 8; g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,0,0,0.6)'; g.strokeText(text, 128, 34);
-  g.fillStyle = '#ffffff'; g.fillText(text, 128, 34);
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthTest: false }));
-  sp.scale.set(64, 16, 1); sp.position.y = 30;
-  return sp;
-}
-
-function buildCar(color, label) {
-  const g = new THREE.Group();
-  const body = new THREE.MeshLambertMaterial({ color });
-  const dark = new THREE.MeshLambertMaterial({ color: 0x14202E });
-  const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); g.add(m); return m; };
-  add(new THREE.BoxGeometry(40, 6, 20), body, 0, 6.5, 0);                    // body
-  add(new THREE.BoxGeometry(16, 6, 15), dark, -4, 12, 0);                    // cabin
-  add(new THREE.BoxGeometry(14, 3, 18), body, 13, 9.8, 0);                   // bonnet
-  add(new THREE.BoxGeometry(40, 0.3, 4), new THREE.MeshLambertMaterial({ color: 0xffffff }), 0, 9.7, 0); // stripe
-  add(new THREE.BoxGeometry(5, 2, 22), dark, -19, 15, 0);                    // spoiler
-  add(new THREE.BoxGeometry(2, 6, 2), dark, -18, 12, 7);
-  add(new THREE.BoxGeometry(2, 6, 2), dark, -18, 12, -7);
-  const lamp = new THREE.MeshBasicMaterial({ color: 0xFFF3B0 });
-  add(new THREE.BoxGeometry(1, 2.5, 4), lamp, 20.2, 7.5, 6.5);
-  add(new THREE.BoxGeometry(1, 2.5, 4), lamp, 20.2, 7.5, -6.5);
-  const tail = new THREE.MeshBasicMaterial({ color: 0xFF3B30 });
-  add(new THREE.BoxGeometry(1, 2, 5), tail, -20.2, 7.5, 6);
-  add(new THREE.BoxGeometry(1, 2, 5), tail, -20.2, 7.5, -6);
-  const wheelGeo = new THREE.CylinderGeometry(5.5, 5.5, 4.5, 14); wheelGeo.rotateX(Math.PI / 2);
-  const wheelMat = new THREE.MeshLambertMaterial({ color: 0x15181D });
-  const wheels = [[12, 5.5, 11], [12, 5.5, -11], [-12, 5.5, 11], [-12, 5.5, -11]].map((p) => add(wheelGeo, wheelMat, p[0], p[1], p[2]));
-  const blob = new THREE.Mesh(new THREE.PlaneGeometry(52, 30), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false }));
-  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.9;
-  g.add(blob);
-  g.add(label);
-  return { group: g, wheels, label };
-}
-
-function syncCars(dt) {
-  const live = new Set();
-  if (snap && room) {
-    for (const c of snap.cars) {
-      const pl = room.players.find((p) => p.id === c.i);
-      const r = renderCars.get(c.i);
-      if (!pl || !r) continue;
-      const key = c.i + '|' + pl.name + '|' + pl.color + '|' + (c.i === me);
-      live.add(key);
-      let o = carObjs.get(key);
-      if (!o) {
-        o = buildCar(pl.color, makeLabel(c.i === me ? pl.name + ' (you)' : pl.name));
-        scene.add(o.group); carObjs.set(key, o);
-      }
-      o.group.position.set(r.x, 0, r.y);
-      o.group.rotation.y = -r.a;
-      const spin = ((r.v || 0) * dt) / 5.5; // wheels roll with the car's speed
-      for (const w of o.wheels) w.rotation.z -= spin;
-    }
-  }
-  for (const [key, o] of [...carObjs]) {
-    if (!live.has(key)) { scene.remove(o.group); disposeTree(o.group); carObjs.delete(key); }
-  }
-}
-
-function init3d() {
-  if (typeof THREE === 'undefined') {
-    const b = $('banner'); b.textContent = 'The 3D engine did not load. Check your internet and reload.'; b.hidden = false;
-    return false;
-  }
-  try {
-    renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-  } catch (e) {
-    const b = $('banner'); b.textContent = 'This browser cannot show 3D graphics.'; b.hidden = false;
-    return false;
-  }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isTouch ? 1.75 : 2));
-  scene = new THREE.Scene();
-  scene.background = new THREE.Color(SKY);
-  scene.fog = new THREE.Fog(SKY, 1000, 5200);
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x4A7A48, 0.85));
-  const sun = new THREE.DirectionalLight(0xffffff, 0.55);
-  sun.position.set(-300, 600, 200);
-  scene.add(sun);
-  camera = new THREE.PerspectiveCamera(62, W / H, 3, 7000);
-  camera.position.set(0, 900, 1800);
-  return true;
-}
-const ok3d = init3d();
-
+let W = 0, H = 0, dpr = 1;
 function resize() {
+  dpr = Math.min(2, window.devicePixelRatio || 1);
   W = window.innerWidth; H = window.innerHeight;
-  if (renderer) { renderer.setSize(W, H, false); camera.aspect = W / H; camera.updateProjectionMatrix(); }
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
   $('rotate').hidden = !(isTouch && H > W && playing());
 }
 window.addEventListener('resize', resize);
 resize();
 
+function rr(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+  c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+  c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath();
+}
+
+function drawWorld(minX, minY, maxX, maxY) {
+  // grass with mowing stripes
+  ctx.fillStyle = '#6DB36A';
+  ctx.fillRect(minX, minY, maxX - minX, maxY - minY);
+  ctx.fillStyle = 'rgba(0,60,20,0.05)';
+  for (let x = Math.floor(minX / 200) * 200; x < maxX; x += 200) {
+    if (Math.abs(x / 200) % 2 === 1) ctx.fillRect(x, minY, 200, maxY - minY);
+  }
+  // trees
+  for (const t of trees) {
+    if (t.x < minX - 60 || t.x > maxX + 60 || t.y < minY - 60 || t.y > maxY + 60) continue;
+    ctx.fillStyle = 'rgba(0,40,10,0.22)';
+    ctx.beginPath(); ctx.arc(t.x + 6, t.y + 8, t.r, 0, 7); ctx.fill();
+    ctx.fillStyle = '#3E8A4E';
+    ctx.beginPath(); ctx.arc(t.x, t.y, t.r, 0, 7); ctx.fill();
+    ctx.fillStyle = '#58A860';
+    ctx.beginPath(); ctx.arc(t.x - t.r * 0.25, t.y - t.r * 0.25, t.r * 0.55, 0, 7); ctx.fill();
+  }
+  const P = trackPaths;
+  // barriers
+  ctx.lineJoin = 'round';
+  for (const path of [P.outer, P.inner]) {
+    ctx.setLineDash([]); ctx.strokeStyle = '#2B3038'; ctx.lineWidth = 10; ctx.stroke(path);
+    ctx.setLineDash([18, 14]); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3; ctx.stroke(path);
+  }
+  ctx.setLineDash([]);
+  // kerbs, then tarmac
+  ctx.lineWidth = TRACK.W * 2 + 16;
+  ctx.setLineDash([24, 24]); ctx.strokeStyle = '#ffffff'; ctx.stroke(P.centre);
+  ctx.lineDashOffset = 24; ctx.strokeStyle = '#D9322B'; ctx.stroke(P.centre);
+  ctx.lineDashOffset = 0; ctx.setLineDash([]);
+  ctx.lineWidth = TRACK.W * 2; ctx.strokeStyle = '#3B4048'; ctx.stroke(P.centre);
+  ctx.lineWidth = 3; ctx.setLineDash([28, 34]); ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.stroke(P.centre);
+  ctx.setLineDash([]);
+  // start / finish line (2 columns of squares across the bottom straight at x = 0)
+  const n = 12, sq = (TRACK.W * 2) / n;
+  for (let i = 0; i < n; i++) for (let j = 0; j < 2; j++) {
+    ctx.fillStyle = (i + j) % 2 ? '#111' : '#fff';
+    ctx.fillRect(-sq + j * sq, TRACK.R - TRACK.W + i * sq, sq, sq);
+  }
+}
+
+function drawCar(x, y, a, color, name, isMe, s) {
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(a);
+  ctx.fillStyle = 'rgba(0,30,10,0.3)'; rr(ctx, -19, -9, 40, 22, 7); ctx.fill();
+  ctx.fillStyle = color; rr(ctx, -20, -11, 40, 22, 7); ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.stroke();
+  ctx.fillStyle = 'rgba(15,25,40,0.85)'; rr(ctx, -4, -8, 15, 16, 4); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.9)'; rr(ctx, -17, -3, 6, 6, 2); ctx.fill();
+  ctx.fillStyle = '#FFF3B0';
+  ctx.fillRect(17, -9, 3, 5); ctx.fillRect(17, 4, 3, 5);
+  ctx.restore();
+  const fs = Math.round(14 / s);
+  ctx.font = '800 ' + fs + 'px Overpass, system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.lineWidth = fs / 4; ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineJoin = 'round';
+  const label = isMe ? name + ' (you)' : name;
+  ctx.strokeText(label, x, y - 24); ctx.fillStyle = '#fff'; ctx.fillText(label, x, y - 24);
+}
+
 function drawMini() {
-  if (!trackPath) return;
   mctx.clearRect(0, 0, mini.width, mini.height);
+  const bw = 2 * (TRACK.L + TRACK.R + TRACK.W), bh = 2 * (TRACK.R + TRACK.W);
+  const k = Math.min((mini.width - 16) / bw, (mini.height - 16) / bh);
   mctx.save();
-  mctx.translate(mini.width / 2 - TB.cx * miniK, mini.height / 2 - TB.cz * miniK);
-  mctx.scale(miniK, miniK);
+  mctx.translate(mini.width / 2, mini.height / 2); mctx.scale(k, k);
   mctx.lineJoin = 'round';
-  mctx.strokeStyle = 'rgba(255,255,255,0.9)'; mctx.lineWidth = 11 / miniK; mctx.stroke(trackPath);
-  mctx.strokeStyle = '#3B4048'; mctx.lineWidth = 6 / miniK; mctx.stroke(trackPath);
+  mctx.strokeStyle = 'rgba(255,255,255,0.85)'; mctx.lineWidth = TRACK.W * 2 + 24 / k * 0.25;
+  mctx.stroke(trackPaths.centre);
+  mctx.strokeStyle = '#3B4048'; mctx.lineWidth = TRACK.W * 2 - 10; mctx.stroke(trackPaths.centre);
   mctx.restore();
   if (!snap) return;
   for (const c of snap.cars) {
     const r = renderCars.get(c.i); if (!r) continue;
     const pl = room && room.players.find((p) => p.id === c.i); if (!pl) continue;
     mctx.fillStyle = pl.color; mctx.strokeStyle = '#fff'; mctx.lineWidth = 3;
-    mctx.beginPath(); mctx.arc(mini.width / 2 + (r.x - TB.cx) * miniK, mini.height / 2 + (r.y - TB.cz) * miniK, c.i === me ? 9 : 7, 0, 7);
+    mctx.beginPath(); mctx.arc(mini.width / 2 + r.x * k, mini.height / 2 + r.y * k, c.i === me ? 9 : 7, 0, 7);
     mctx.fill(); mctx.stroke();
   }
 }
@@ -818,39 +659,6 @@ function updateHud() {
   $('rotate').hidden = !(isTouch && H > W && playing());
 }
 
-// ---- camera: chase cam behind my car, or a slow orbit over the circuit in menus ----
-const cs = { look: { x: 0, y: 0, z: 0 }, a: 0, following: false, followT: 0, orbit: 0 };
-function updateCamera(dt) {
-  const mineR = snap && me != null ? renderCars.get(me) : null;
-  const follow = !!mineR && !!room && room.phase !== 'lobby';
-  const portrait = H > W;
-  let tx, ty, tz, lx, ly, lz, fovT = portrait ? 78 : 62;
-  if (follow) {
-    if (!cs.following) { cs.following = true; cs.followT = 0; cs.a = mineR.a; }
-    cs.followT += dt;
-    const da = Math.atan2(Math.sin(mineR.a - cs.a), Math.cos(mineR.a - cs.a));
-    cs.a += da * (1 - Math.exp(-dt * 5));
-    const dx = Math.cos(cs.a), dz = Math.sin(cs.a);
-    tx = mineR.x - dx * 95; ty = 44; tz = mineR.y - dz * 95;
-    lx = mineR.x + dx * 70; ly = 6; lz = mineR.y + dz * 70;
-    fovT += 14 * Math.min(1, Math.max(0, mineR.v || 0) / 320);
-  } else {
-    cs.following = false;
-    cs.orbit += dt * 0.08;
-    const r0 = Math.max(TB.rx, TB.rz) * 1.25;
-    tx = TB.cx + Math.cos(cs.orbit) * r0; ty = r0 * 0.6; tz = TB.cz + Math.sin(cs.orbit) * r0;
-    lx = TB.cx; ly = 0; lz = TB.cz;
-  }
-  const kk = 1 - Math.exp(-dt * (follow ? (cs.followT < 1.2 ? 4 : 40) : 2.5));
-  camera.position.x += (tx - camera.position.x) * kk;
-  camera.position.y += (ty - camera.position.y) * kk;
-  camera.position.z += (tz - camera.position.z) * kk;
-  cs.look.x += (lx - cs.look.x) * kk; cs.look.y += (ly - cs.look.y) * kk; cs.look.z += (lz - cs.look.z) * kk;
-  camera.lookAt(cs.look.x, cs.look.y, cs.look.z);
-  const fk = 1 - Math.exp(-dt * 4);
-  if (Math.abs(fovT - camera.fov) > 0.05) { camera.fov += (fovT - camera.fov) * fk; camera.updateProjectionMatrix(); }
-}
-
 function frame(ts) {
   const dt = Math.min(0.05, (ts - lastTs) / 1000 || 0.016); lastTs = ts;
 
@@ -864,10 +672,29 @@ function frame(ts) {
     }
   }
 
-  if (ok3d) {
-    syncCars(dt);
-    updateCamera(dt);
-    renderer.render(scene, camera);
+  // camera: follow my car while racing, otherwise show the whole track
+  const mineR = snap && me != null ? renderCars.get(me) : null;
+  const follow = !!mineR && room && room.phase !== 'lobby';
+  const fit = Math.min(W / (2 * (TRACK.L + TRACK.R + TRACK.W) + 120), H / (2 * (TRACK.R + TRACK.W) + 120));
+  let tx = 0, ty = 0, ts2 = fit;
+  if (follow) {
+    const a = mineR.a, v = mineR.v || 0;
+    tx = mineR.x + Math.cos(a) * v * 0.3; ty = mineR.y + Math.sin(a) * v * 0.3;
+    ts2 = Math.min(W, H) / (isTouch ? 440 : 560);
+  }
+  const ck = 1 - Math.exp(-dt * (follow ? 7 : 3));
+  cam.x += (tx - cam.x) * ck; cam.y += (ty - cam.y) * ck; cam.s += (ts2 - cam.s) * ck;
+
+  ctx.setTransform(dpr * cam.s, 0, 0, dpr * cam.s, (W / 2 - cam.x * cam.s) * dpr, (H / 2 - cam.y * cam.s) * dpr);
+  const hw = W / (2 * cam.s), hh = H / (2 * cam.s);
+  drawWorld(cam.x - hw, cam.y - hh, cam.x + hw, cam.y + hh);
+
+  if (snap && room) {
+    const list = snap.cars.filter((c) => c.i !== me).concat(snap.cars.filter((c) => c.i === me));
+    for (const c of list) {
+      const r = renderCars.get(c.i), pl = room.players.find((p) => p.id === c.i);
+      if (r && pl) drawCar(r.x, r.y, r.a, pl.color, pl.name, c.i === me, cam.s);
+    }
   }
 
   if (!$('hud').hidden) { drawMini(); updateHud(); }
