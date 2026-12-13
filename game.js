@@ -116,7 +116,7 @@ const ACCEL = 180;
 const BRAKE = 480;
 const COAST = 110;
 const REV_MAX = 110;
-const TURN = 2.9;
+const TURN = 1.9;
 const CAR_RADIUS = 15;
 
 const NO_INPUT = Object.freeze({ s: 0, g: 0, b: 0 });
