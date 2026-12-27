@@ -23,8 +23,17 @@ const server = http.createServer((req, res) => {
   }
   fs.readFile(INDEX, (err, data) => {
     if (err) {
-      res.writeHead(500, { 'Content-Type': 'text/plain' });
-      return res.end('Could not load the game page.');
+      const list = (dir) => { try { return fs.readdirSync(dir).join(', ') || '(empty)'; } catch (e) { return '(missing: ' + e.code + ')'; } };
+      const report = [
+        'Could not load the game page.',
+        'Error: ' + err.code,
+        'Looked for: ' + INDEX,
+        'Files next to server.js: ' + list(__dirname),
+        'Files inside public: ' + list(path.join(__dirname, 'public')),
+      ].join('\n');
+      console.error(report);
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(report);
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
     res.end(data);
