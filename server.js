@@ -8,7 +8,25 @@ const { WebSocketServer } = require('ws');
 const G = require('./game');
 
 const PORT = process.env.PORT || 3000;
-const INDEX = path.join(__dirname, 'public', 'index.html');
+
+// Finds public/index.html even if the folder or file name has stray spaces or different capitals
+// (for example a folder accidentally named "public " with a trailing space).
+function findPublicDir() {
+  try {
+    const hit = fs.readdirSync(__dirname, { withFileTypes: true })
+      .find((d) => d.isDirectory() && d.name.trim().toLowerCase() === 'public');
+    if (hit) return path.join(__dirname, hit.name);
+  } catch (e) { /* fall through */ }
+  return path.join(__dirname, 'public');
+}
+function findIndex() {
+  const dir = findPublicDir();
+  try {
+    const hit = fs.readdirSync(dir).find((f) => f.trim().toLowerCase() === 'index.html');
+    if (hit) return path.join(dir, hit);
+  } catch (e) { /* fall through */ }
+  return path.join(dir, 'index.html');
+}
 const MAX_PLAYERS = 3;
 const COLORS = ['#FF7A1A', '#27B7E8', '#E8509B'];
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -21,6 +39,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     return res.end('ok');
   }
+  const INDEX = findIndex();
   fs.readFile(INDEX, (err, data) => {
     if (err) {
       const list = (dir) => { try { return fs.readdirSync(dir).join(', ') || '(empty)'; } catch (e) { return '(missing: ' + e.code + ')'; } };
@@ -29,7 +48,7 @@ const server = http.createServer((req, res) => {
         'Error: ' + err.code,
         'Looked for: ' + INDEX,
         'Files next to server.js: ' + list(__dirname),
-        'Files inside public: ' + list(path.join(__dirname, 'public')),
+        'Files inside public: ' + list(findPublicDir()),
       ].join('\n');
       console.error(report);
       res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
